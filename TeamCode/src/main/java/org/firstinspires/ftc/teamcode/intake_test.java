@@ -9,11 +9,14 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 public class intake_test extends OpMode {
     public DcMotor intake;
     public DcMotor transfer;
+    public DcMotor shooter;
 
     @Override
     public void init(){
         intake = hardwareMap.get(DcMotor.class, "intake");
         transfer = hardwareMap.get(DcMotor.class, "transfer");
+        shooter = hardwareMap.get(DcMotor.class,"shooter");
+
 
     }
 

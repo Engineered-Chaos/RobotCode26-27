@@ -1,6 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.hardware.limelightvision.Limelight3A;
+import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -8,12 +9,13 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 
+@Disabled
 @TeleOp(name = "shooter tuning", group = "OpMode")
 public class PIDF_tuning extends OpMode {
 
     public double highVelocity = 1050;
 
-    public double lowVelocity = 500;
+    public double lowVelocity = 900;
 
     double curTargetVelocity = highVelocity;
 
@@ -53,7 +55,7 @@ public class PIDF_tuning extends OpMode {
 
     @Override
     public void loop() {
-        if (gamepad1.yWasPressed()) {
+        if (gamepad1.rightBumperWasPressed()) {
             if (curTargetVelocity == highVelocity) {
                 curTargetVelocity = lowVelocity;
             } else {
@@ -71,14 +73,6 @@ public class PIDF_tuning extends OpMode {
         if (gamepad1.dpadRightWasPressed()) {
             F += stepSizes[stepIndex];
         }
-
-        if (gamepad1.xWasPressed()) {
-            D += stepSizes[stepIndex];
-        }
-        if (gamepad1.yWasPressed()) {
-            D -= stepSizes[stepIndex];
-        }
-
 
         if (gamepad1.dpadRightWasPressed()) {
             F += stepSizes[stepIndex];
@@ -107,6 +101,7 @@ public class PIDF_tuning extends OpMode {
         shooter.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
 
         shooter.setVelocity(curTargetVelocity);
+
 
 
         double curVelocity = shooter.getVelocity();

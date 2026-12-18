@@ -10,7 +10,7 @@ import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.IMU;
-import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
@@ -23,25 +23,37 @@ import java.util.List;
 @TeleOp(name = "Full Robot TeleOp", group = "OpMode")
 public class FullRobotTeleOp extends OpMode {
 
-    // Shooter State Machine: always at 900.0 unless spinning up or shooting
+    // Shooter State Machine
     private enum ShooterState {
         SPINNING_900,
         SPINNING_UP,
         SHOOTING
     }
 
-    // Tuned Shooter Constants at Reference Voltage
+    // ---------- SHOOTER (bang-bang) ----------
     private static final double REFERENCE_VOLTAGE = 12.82;
-    private static final double P = 10.0;
-    private static final double I = 0.0;
-    private static final double D = 0.0;
-    private static final double BASE_F = 15.7;
+    private static final double BASE_F = 15.7;          // used to estimate hold power
 
-    private static final double BASE_VELOCITY = 1050.0;
+    private static final double BASE_VELOCITY = 900.0;
     private static final double SHOOT_VELOCITY = 1050.0;
-    private static final double VELOCITY_TOLERANCE = 15.0;
+    private static final double VELOCITY_TOLERANCE = 20.0;
     private static final double MIN_SPINUP_SECONDS = 0.15;
     private static final double TRANSFER_RUN_SECONDS = 2.0;
+
+    // Copy these from your ShooterTest telemetry if you changed them live
+    private static final double HOLD_SCALE = 1.0;
+    private static final double KICK_POWER = 1.0;
+    // -----------------------------------------
+
+    // ---------- FIELD-CENTRIC DRIVE ----------
+    private static final double HEADING_SIGN = 1.0;     // flip to -1.0 if the robot drives the wrong way when rotated
+    private static final double STRAFE_BOOST = 1.1;     // counteracts weaker strafing on mecanum
+    // -----------------------------------------
+
+    // ---------- FLOWER ----------
+    private static final double FLOWER_UP_POS = 0.47;
+    private static final double FLOWER_DOWN_POS = 0.05;
+    // -----------------------------------------
 
     // ---------- TURRET TUNING ----------
     private static final double AUTO_SIGN = -1.0;
@@ -89,6 +101,8 @@ public class FullRobotTeleOp extends OpMode {
     private DcMotor transfer = null;
     private DcMotor intake = null;
 
+    private Servo flower = null;
+
     private Limelight3A limelight = null;
     private CRServo turret1 = null;
     private CRServo turret2 = null;
@@ -101,8 +115,14 @@ public class FullRobotTeleOp extends OpMode {
 
     private ShooterState shooterState = ShooterState.SPINNING_900;
     private double targetVelocity = BASE_VELOCITY;
-    private double currentF = BASE_F;
-    private double lastAppliedVoltage = -1.0;
+    private double shooterPower = 0;
+
+    // Drive state
+    private boolean fieldCentric = true;
+    private double headingDeg = 0;
+
+    // Flower state
+    private boolean flowerDown = false;
 
     // Turret tracking state
     private int lockedGoal = -1;
@@ -143,11 +163,11 @@ public class FullRobotTeleOp extends OpMode {
         intake = hardwareMap.get(DcMotor.class, "intake");
         transfer = hardwareMap.get(DcMotor.class, "transfer");
 
-        // Initialize Shooter with Tuned PIDF
+        // Initialize Shooter (direct power control for bang-bang)
         shooter = hardwareMap.get(DcMotorEx.class, "shooter");
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        shooter.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         shooter.setDirection(DcMotor.Direction.REVERSE);
-        updateShooterPIDFIfNeeded(getBatteryVoltage());
+        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
 
         // Initialize Limelight, Turret Servos & IMU
         limelight = hardwareMap.get(Limelight3A.class, "limelight");
@@ -157,11 +177,18 @@ public class FullRobotTeleOp extends OpMode {
         turret1 = hardwareMap.get(CRServo.class, "turret1");
         turret2 = hardwareMap.get(CRServo.class, "turret2");
 
+        flower = hardwareMap.get(Servo.class, "flower");
+        flower.setPosition(FLOWER_UP_POS);
+
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
+        imu.resetYaw(); // robot's current facing = "forward" for field-centric
 
         telemetry.addData("Status", "Initialized");
+        telemetry.addLine("Gamepad1 OPTIONS = reset field-centric heading");
+        telemetry.addLine("Gamepad1 BACK = toggle field-centric / robot-centric");
         telemetry.addLine("Gamepad2 D-pad left/right = manual turret (overrides auto-aim)");
+        telemetry.addLine("Gamepad2 Y = toggle flower");
     }
 
     @Override
@@ -175,7 +202,6 @@ public class FullRobotTeleOp extends OpMode {
         runtime.reset();
         shooterState = ShooterState.SPINNING_900;
         targetVelocity = BASE_VELOCITY;
-        shooter.setVelocity(targetVelocity);
         transfer.setPower(0.0);
 
         limelight.start();
@@ -185,31 +211,40 @@ public class FullRobotTeleOp extends OpMode {
     @Override
     public void loop() {
         double batteryVoltage = getBatteryVoltage();
-        updateShooterPIDFIfNeeded(batteryVoltage);
 
-        // 1. Mecanum Drive
+        // 1. Mecanum Drive (field-centric)
         handleDrive();
 
         // 2. Intake
-        if (gamepad2.right_trigger > 0.05) {
+        if (gamepad2.left_trigger > 0.05) {
             intake.setPower(1.0);
-        } if (gamepad2.left_trigger > 0.05){
+        } else if (gamepad2.xWasPressed()) {
             intake.setPower(-1.0);
         } else {
             intake.setPower(0.0);
         }
 
         // 3. Shooter State Machine
-        handleShooter();
+        handleShooter(batteryVoltage);
 
         // 4. Limelight Turret Tracking
         handleTurret();
 
+        // 4.5 Flower toggle: each Y press flips between down (0.05) and up (0.47)
+        if (gamepad2.yWasPressed()) {
+            flowerDown = !flowerDown;
+            flower.setPosition(flowerDown ? FLOWER_DOWN_POS : FLOWER_UP_POS);
+        }
+
         // 5. Telemetry
         telemetry.addData("Run Time", runtime.toString());
-        telemetry.addData("Battery / Compensated F", "%.2fV / %.3f", batteryVoltage, currentF);
+        telemetry.addData("Battery", "%.2fV", batteryVoltage);
+        telemetry.addData("Drive mode", fieldCentric ? "FIELD-CENTRIC" : "ROBOT-CENTRIC");
+        telemetry.addData("Heading (deg)", "%.1f", headingDeg);
+        telemetry.addData("Flower", flowerDown ? "DOWN (0.05)" : "UP (0.47)");
         telemetry.addData("Shooter State", shooterState);
         telemetry.addData("Target / Current Vel", "%.0f / %.1f", targetVelocity, shooter.getVelocity());
+        telemetry.addData("Shooter Power", "%.2f", shooterPower);
         telemetry.addData("Turret Status", turretStatus);
         telemetry.addData("Turret Error (deg)", turretHasAim ? String.format("%.2f", turretError) : "n/a");
         telemetry.addData("Robot spin, smoothed (deg/s)", "%.1f", yawFilt);
@@ -222,7 +257,7 @@ public class FullRobotTeleOp extends OpMode {
         // Safe Shutdown
         turret1.setPower(0);
         turret2.setPower(0);
-        shooter.setVelocity(0);
+        shooter.setPower(0);
         transfer.setPower(0);
         intake.setPower(0);
         limelight.stop();
@@ -243,21 +278,41 @@ public class FullRobotTeleOp extends OpMode {
         return voltage;
     }
 
-    private void updateShooterPIDFIfNeeded(double voltage) {
-        if (lastAppliedVoltage < 0 || Math.abs(voltage - lastAppliedVoltage) >= 0.05) {
-            currentF = BASE_F * (REFERENCE_VOLTAGE / voltage);
-            shooter.setPIDFCoefficients(
-                    DcMotor.RunMode.RUN_USING_ENCODER,
-                    new PIDFCoefficients(P, I, D, currentF)
-            );
-            lastAppliedVoltage = voltage;
-        }
+    // Bang-bang: kick power below target, calculated hold power at/above target
+    private void runBangBang(double target, double voltage) {
+        double velocity = shooter.getVelocity();
+        double holdPower = (BASE_F * target / 32767.0) * (REFERENCE_VOLTAGE / voltage) * HOLD_SCALE;
+        holdPower = Range.clip(holdPower, 0, 1);
+
+        shooterPower = (velocity < target) ? KICK_POWER : holdPower;
+        shooter.setPower(shooterPower);
     }
 
     private void handleDrive() {
+        // Reset heading: line the robot up facing away from you, then press OPTIONS
+        if (gamepad1.options) {
+            imu.resetYaw();
+        }
+        if (gamepad1.backWasPressed()) {
+            fieldCentric = !fieldCentric;
+        }
+
         double axial   = -gamepad1.left_stick_y;
         double lateral =  gamepad1.left_stick_x;
         double yaw     =  gamepad1.right_stick_x;
+
+        double heading = HEADING_SIGN * imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
+        headingDeg = Math.toDegrees(heading);
+
+        if (fieldCentric) {
+            // Rotate the stick vector by the negative of the robot's heading
+            double cos = Math.cos(-heading);
+            double sin = Math.sin(-heading);
+            double rotLateral = lateral * cos - axial * sin;
+            double rotAxial   = lateral * sin + axial * cos;
+            lateral = rotLateral * STRAFE_BOOST;
+            axial = rotAxial;
+        }
 
         double frontLeftPower  = axial + lateral + yaw;
         double frontRightPower = axial - lateral - yaw;
@@ -281,9 +336,9 @@ public class FullRobotTeleOp extends OpMode {
         backRightDrive.setPower(Range.clip(backRightPower, -0.75, 0.75));
     }
 
-    private void handleShooter() {
-        // Press Right Bumper to spin up to 1050 and shoot
-        if (gamepad2.aWasPressed() && shooterState == ShooterState.SPINNING_900) {
+    private void handleShooter(double voltage) {
+        // Press gamepad2 right trigger to spin up and shoot
+        if (gamepad2.right_trigger_pressed && shooterState == ShooterState.SPINNING_900) {
             targetVelocity = SHOOT_VELOCITY;
             spinUpTimer.reset();
             shooterState = ShooterState.SPINNING_UP;
@@ -294,13 +349,13 @@ public class FullRobotTeleOp extends OpMode {
         switch (shooterState) {
             case SPINNING_900:
                 targetVelocity = BASE_VELOCITY;
-                shooter.setVelocity(BASE_VELOCITY);
+                runBangBang(BASE_VELOCITY, voltage);
                 transfer.setPower(0.0);
                 break;
 
             case SPINNING_UP:
                 targetVelocity = SHOOT_VELOCITY;
-                shooter.setVelocity(SHOOT_VELOCITY);
+                runBangBang(SHOOT_VELOCITY, voltage);
                 transfer.setPower(0.0);
 
                 // Wait minimum spin-up time and reach target velocity window before firing
@@ -313,15 +368,14 @@ public class FullRobotTeleOp extends OpMode {
 
             case SHOOTING:
                 targetVelocity = SHOOT_VELOCITY;
-                shooter.setVelocity(SHOOT_VELOCITY);
+                runBangBang(SHOOT_VELOCITY, voltage); // recovers fast when a ball slows the wheel
                 intake.setPower(1.0);
                 transfer.setPower(0.6);
 
-                // Run transfer for TRANSFER_RUN_SECONDS, then return to 900
+                // Run transfer for TRANSFER_RUN_SECONDS, then return to idle speed
                 if (transferTimer.seconds() >= TRANSFER_RUN_SECONDS) {
                     transfer.setPower(0.0);
                     targetVelocity = BASE_VELOCITY;
-                    shooter.setVelocity(BASE_VELOCITY);
                     shooterState = ShooterState.SPINNING_900;
                 }
                 break;

@@ -22,7 +22,7 @@ public class bang_bang_test extends OpMode {
     private double holdScale = 1.0;                     // dpad left/right (multiplies hold power)
     private double kickPower = 1.0;                     // X lowers, Y raises
 
-    private static final double VELOCITY_TOLERANCE = 15.0;
+    private static final double VELOCITY_TOLERANCE = 20.0;
     private static final double MIN_SPINUP_SECONDS = 0.15;
     private static final double TRANSFER_RUN_SECONDS = 2.0;
     // -------------------------------------------------------------------------
@@ -124,7 +124,7 @@ public class bang_bang_test extends OpMode {
                 targetVelocity = shootVelocity;
                 runBangBang(targetVelocity, voltage, velocity);
                 intake.setPower(1.0);
-                transfer.setPower(1.0);
+                transfer.setPower(0.6);
                 minVelDuringShot = Math.min(minVelDuringShot, velocity);
                 if (transferTimer.seconds() >= TRANSFER_RUN_SECONDS) {
                     transfer.setPower(0);

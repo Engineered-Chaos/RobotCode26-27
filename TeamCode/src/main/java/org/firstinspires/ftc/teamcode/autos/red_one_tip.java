@@ -42,7 +42,7 @@ import com.pedropathing.paths.Path;
 import java.util.List;
 
 
-@Autonomous(name = "red_one_tip")
+@Autonomous(name = "red one tip")
 public class red_one_tip extends OpMode {
 
     private Follower follower;

@@ -6,7 +6,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 
-
+@Disabled
 @TeleOp(name = "intake test", group = "OpMode")
 public class intake_test extends OpMode {
     public DcMotor intake;

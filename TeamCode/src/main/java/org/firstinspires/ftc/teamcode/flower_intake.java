@@ -6,6 +6,7 @@ import com.qualcomm.robotcore.eventloop.opmode.OpModeRegistrar;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.Servo;
 
+@Disabled
 @TeleOp (name="Flower Intake", group = "OpMode")
 public class flower_intake extends OpMode {
     private Servo flower;
